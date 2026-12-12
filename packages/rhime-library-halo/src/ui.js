@@ -60,7 +60,7 @@
       const x=sample.getContext('2d',{willReadFrequently:true});x.drawImage(image,0,0,96,96);
       const data=x.getImageData(0,0,96,96).data,id=H.fingerprint(data);
       if(albums.some(a=>a.id===id)){URL.revokeObjectURL(url);return false;}
-      const color=H.representative(C.extractPalette(data,5));
+      const color=H.representative(C.extractPalette(data,5,sample.width));
       // Retain only a small thumbnail after extraction, not every full artwork.
       const thumbnail=await new Promise(resolve=>sample.toBlob(resolve,'image/png'));
       URL.revokeObjectURL(url);

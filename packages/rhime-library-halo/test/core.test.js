@@ -146,6 +146,79 @@ function coverPixels(swatches) {
   return Uint8ClampedArray.from(pixels);
 }
 
+function thumbnail(pixel) {
+  const data = new Uint8ClampedArray(96*96*4);
+  for (let y=0; y<96; y++) for (let x=0; x<96; x++) {
+    const [r,g,b,a=255] = pixel(x,y);
+    data.set([r,g,b,a],4*(96*y+x));
+  }
+  return data;
+}
+
+test('shaded artwork pools hue across 0 degrees and picks a colour present in the group', () => {
+  const ink = (h,l,c) => Object.values(C.fromLch({h,l,c})).map(v=>Math.round(255*v));
+  const reds = [[356,.36],[8,.52],[3,.65],[12,.77]].map(([h,l])=>ink(h,l,.12));
+  const blue = ink(240,.55,.14);
+  const data = thumbnail(x => x<64 ? reds[Math.floor(x/16)] : blue);
+  const palette = C.extractPalette(data,5,96);
+  assert.ok(Math.abs(palette[0].coverage-2/3) < 1e-8);
+  const source = Object.values(H.representative(palette)).map(v=>Math.round(255*v));
+  assert.ok(reds.some(c=>c.every((value,i)=>value===source[i])));
+  assert.ok(Math.abs(palette.reduce((sum,s)=>sum+s.coverage,0)-1) < 1e-8);
+});
+
+test('alternating print columns give identical colours and coverage after a one-pixel shift', () => {
+  const stripes = [[184,69,119],[175,218,213]];
+  const palette = offset => C.extractPalette(thumbnail(x=>stripes[(x+offset)%2]),5,96);
+  const first = palette(0);
+  assert.deepEqual(first,palette(1));
+  assert.equal(C.hex(H.representative(first)),'#B84577');
+  assert.deepEqual(first.filter(s=>s.coverage).map(s=>s.coverage),[.5,.5]);
+});
+
+test('a recurring printed accent has more support than a small corner badge of the same area', () => {
+  const swatch = testPixel => H.representative(C.extractPalette(thumbnail((x,y) =>
+    testPixel(x,y) ? [201,55,80] : [176,176,176]),5,96));
+  // 896 accent pixels in each image, either confined to one corner or in all 16 tiles.
+  assert.equal(C.hex(swatch((x,y)=>x<28 && y<32)),'#B0B0B0');
+  assert.equal(C.hex(swatch((x,y)=>x%24<7 && y%24<8)),'#C93750');
+});
+
+test('hidden RGB carries no vote and translucent art contributes in proportion to opacity', () => {
+  const data=thumbnail(x=>x<72 ? [0,255,0,0] : x<84 ? [0,100,200,16] : [220,87,116,64]);
+  const palette=C.extractPalette(data,5,96);
+  assert.equal(C.hex(H.representative(palette)),'#DC5774');
+  assert.ok(Math.abs(palette[0].coverage-.8)<1e-8);
+  assert.ok(Math.abs(palette[1].coverage-.2)<1e-8);
+});
+
+test('a small vivid logo of the same hue cannot set the saturation of a muted cover', () => {
+  const swatches=[[C.hex(C.fromLch({l:.58,c:.035,h:350})),90],[C.hex(C.fromLch({l:.58,c:.20,h:350})),10]];
+  assert.equal(C.hex(H.representative(C.extractPalette(coverPixels(swatches)))),swatches[0][0]);
+});
+
+test('large, mostly transparent sources retain their single visible pixel during subsampling', () => {
+  const data = new Uint8ClampedArray(256*256*4);
+  data.set([51,118,136,30],4*(256*170+15));
+  const palette = C.extractPalette(data,5,256);
+  assert.equal(C.hex(H.representative(palette)),'#337688');
+  assert.equal(palette[0].coverage,1);
+});
+
+test('library clustering averages near covers and stays identical when import order changes', () => {
+  const swatches=['#AD5264','#A95260','#AD5461','#487E99'];
+  const collection=swatches.map((hex,i)=>({id:String(i),color:color(hex)}));
+  const p=H.aggregate(collection), pink=p.find(g=>g.weight===3);
+  assert.deepEqual(H.aggregate(collection.slice().reverse()),p);
+  const labs=collection.slice(0,3).map(a=>C.toLab(a.color));
+  const mean=labs[0].map((_,i)=>labs.reduce((sum,lab)=>sum+lab[i],0)/3);
+  assert.equal(C.hex(pink.color),C.hex(C.haloPigment(C.fromLab(mean))));
+  const large=Array.from({length:25},(_,i)=>({id:String(i),color:C.fromLch({l:.4+(i%3)*.14,c:.14,h:i*47})}));
+  assert.deepEqual(H.aggregate(large.slice().reverse()),H.aggregate(large));
+  const warm=[{id:'peach',color:color('#D4917A')},{id:'ochre',color:color('#C59155')}];
+  assert.equal(H.aggregate(warm).length,2);
+});
+
 test('cover area beats a tiny saturated logo while a substantial colour on white still wins', () => {
   const covers = [
     {swatches: [['#647E8C',94], ['#FF0066',6]], expected: '#647E8C'},

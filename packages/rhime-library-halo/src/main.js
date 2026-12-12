@@ -48,7 +48,7 @@
       const s=H.normalize(m.settings),bytes=outlineOnly?null:rasterBytes(m.bytes,s);
       if(!Array.isArray(m.palette)||!m.palette.length||m.palette.length>8)throw new Error('커버 팔레트가 필요합니다.');
       const captured=H.snapshot(s,m.palette,m.phase),beam=H.outline(captured);
-      const meta={version:'1.4.0',settings:s,phase:captured.phase,
+      const meta={version:'1.5.0',settings:s,phase:captured.phase,
         palette:m.palette.map(g=>({hex:LibraryColor.hex(LibraryColor.rgb(g.color)),weight:g.weight,albumIds:g.albumIds})),
         albums:(Array.isArray(m.albums)?m.albums:[]).slice(0,H.MAX_ALBUMS).map(a=>({name:String(a.name||'').slice(0,200),color:LibraryColor.hex(LibraryColor.rgb(a.color))})),
         renderer:'transparent-halo-ribbons',scale:3,animatedInFigma:false,surfaceIncluded:false,borderIncluded:true,roundingIncluded:false,

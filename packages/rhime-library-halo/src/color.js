@@ -1,4 +1,4 @@
-/* Colour extraction shared by origin with Rhime Album Mesh; standalone copy, no runtime dependency. */
+/* Library Halo cover sampling and perceptual colour helpers. */
 var LibraryColor = (function () {
   'use strict';
   const clamp = (v, lo = 0, hi = 1) => Math.min(hi, Math.max(lo, v));
@@ -65,82 +65,162 @@ var LibraryColor = (function () {
     }
     return fromLch({l: (low + high) / 2, c: chroma, h});
   }
-  const dist = (a, b) => (a[0]-b[0])**2 + (a[1]-b[1])**2 + (a[2]-b[2])**2;
   const hex = (c) => '#' + [c.r,c.g,c.b].map(v => Math.round(clamp(v)*255).toString(16).padStart(2,'0')).join('').toUpperCase();
   function parseHex(v) {
     if (!/^#?[0-9a-f]{6}$/i.test(v)) throw new Error('6자리 HEX 색상을 입력해 주세요.');
     const s = v.replace('#','');
     return {r: parseInt(s.slice(0,2),16)/255, g: parseInt(s.slice(2,4),16)/255, b: parseInt(s.slice(4,6),16)/255};
   }
-  function extractPalette(data, count = 5) {
-    const pixels = [];
-    const stride = Math.max(1, Math.ceil(data.length / 4 / 6000));
-    for (let i = 0; i < data.length; i += 4*stride) {
-      if (data[i+3] < 128) continue;
-      const lab = toLab({r:data[i]/255, g:data[i+1]/255, b:data[i+2]/255});
-      pixels.push({lab, area:data[i+3]/255});
+  const hueBins = 36;
+  const tilesPerSide = 4, tileCount = tilesPerSide**2;
+
+  function pixelSwatch(r, g, b) {
+    const color = {r:r/255, g:g/255, b:b/255};
+    const [lightness, a, labB] = toLab(color);
+    const chroma = Math.hypot(a, labB);
+    // Near black and paper white, tiny channel differences are often noise.
+    const neutralFloor = .012 + .011 * clamp((Math.abs(lightness-.53)-.26)/.23);
+    const hue = (Math.atan2(labB,a)/(2*Math.PI) + 1) % 1;
+    const bin = chroma < neutralFloor ? hueBins : Math.round(hue*hueBins) % hueBins;
+    return {color, lightness, a, b:labB, chroma, bin, area:0};
+  }
+
+  function weightedQuantile(swatches, channel, remaining) {
+    const sorted = swatches.slice().sort((a,b) => a[channel]-b[channel]);
+    for (const s of sorted) {
+      remaining -= s.area;
+      if (remaining <= 0) return s[channel];
     }
-    if (!pixels.length) throw new Error('불투명한 이미지 픽셀이 없습니다. 다른 커버를 선택해 주세요.');
-    const area = samples => samples.reduce((total, p) => total + p.area, 0);
-    const totalArea = area(pixels);
-    const chromatic = [], neutral = [];
-    for (const p of pixels) {
-      if (Math.hypot(p.lab[1], p.lab[2]) >= .015) chromatic.push(p);
-      else neutral.push(p);
+    return sorted[sorted.length-1][channel];
+  }
+
+  function familyColor(swatches, area, neutral) {
+    const lightness = weightedQuantile(swatches,'lightness',area*(neutral ? .5 : .56));
+    if (neutral) {
+      const gray = gamma(lightness**3);
+      return {r:gray,g:gray,b:gray};
     }
-    // Count actual cover area before discounting neutral borders and lettering.
-    // A tiny coloured sticker on grayscale artwork should not win by saturation.
-    const hasColour = area(chromatic) >= .08 * totalArea;
-    const samples = hasColour ? chromatic : neutral;
-    const histogram = new Map();
-    for (const p of samples) {
-      p.w = p.area * (0.8 + Math.min(0.8, Math.hypot(p.lab[1],p.lab[2])*3));
-      const key = p.lab.map(v => Math.round(v*18)).join(',');
-      const bin = histogram.get(key) || {sum:[0,0,0], w:0};
-      bin.w += p.w;
-      for (let j=0;j<3;j++) bin.sum[j] += p.lab[j]*p.w;
-      histogram.set(key,bin);
-    }
-    const bins = Array.from(histogram.values()).sort((a,b) => b.w-a.w);
-    const centers = [bins[0].sum.map(v=>v/bins[0].w)];
-    // Weighted farthest-point initialization is deterministic and ignores tiny outliers.
-    while (centers.length < Math.min(count,bins.length)) {
-      let best = null, score = 0;
-      for (const bin of bins) {
-        const v = bin.sum.map(x => x/bin.w);
-        const s = Math.min(...centers.map(c=>dist(c,v))) * Math.sqrt(bin.w);
-        if (s > score) { score=s; best=v; }
+    // Choose a vivid tint near the area's average so a small, brighter logo
+    // in the same hue cannot set the saturation of the whole family.
+    let a = 0, b = 0;
+    for (const s of swatches) { a += s.area*s.a; b += s.area*s.b; }
+    const averageChroma = Math.hypot(a,b)/area;
+    const chroma = Math.min(weightedQuantile(swatches,'chroma',area*.92), averageChroma+.055);
+    const angle = Math.atan2(b,a);
+    const targetA = chroma*Math.cos(angle), targetB = chroma*Math.sin(angle);
+    let best = swatches[0], nearest = Infinity;
+    for (const s of swatches) {
+      const distance = (.27*(s.lightness-lightness))**2 + (s.a-targetA)**2 + (s.b-targetB)**2;
+      if (distance < nearest || (distance === nearest && s.area > best.area)) {
+        best = s;
+        nearest = distance;
       }
-      if (!best || score < 0.00001) break;
-      centers.push(best);
     }
-    let groups = [];
-    for (let iter=0;iter<12;iter++) {
-      groups = centers.map(()=>({sum:[0,0,0],w:0,area:0}));
-      for (const p of samples) {
-        let k=0, d=Infinity;
-        centers.forEach((c,j)=>{const next=dist(c,p.lab);if(next<d){d=next;k=j;}});
-        groups[k].w += p.w;
-        groups[k].area += p.area;
-        for(let j=0;j<3;j++) groups[k].sum[j] += p.lab[j]*p.w;
+    return best.color;
+  }
+
+  function sampleBlock(data,start,end,index) {
+    let alpha = 0;
+    for (let p=start; p<end; p++) alpha += data[4*p+3];
+    // Vary the offset between blocks so fine print cannot always land in
+    // the same column. Transparent RGB never becomes the block's swatch.
+    let target = ((index+.5)*.61803398875 % 1)*alpha;
+    let p = start;
+    while (p+1<end && target>=data[4*p+3]) {
+      target -= data[4*p+3];
+      p++;
+    }
+    return {p,area:alpha/255};
+  }
+
+  function extractPalette(data, count=5, width) {
+    // The UI supplies a 96px thumbnail. Read every pixel, including alternating
+    // columns, and let a translucent edge contribute only its visible area.
+    const pixels = Math.floor(data.length/4);
+    const step = Math.max(1,Math.ceil(pixels/16384));
+    const useTiles = Number.isInteger(width) && width > 0 && pixels % width === 0;
+    const height = useTiles ? pixels/width : 1;
+    const tiles = new Float64Array(tileCount);
+    const bins = Array.from({length:hueBins+1}, () => ({
+      samples:[], area:0, evidence:0, tiles:new Float64Array(tileCount)
+    }));
+    const colors = new Map();
+    let totalArea = 0;
+    for (let start=0; start<pixels; start+=step) {
+      let p = start, area = data[4*p+3]/255;
+      if (step>1) {
+        const block = sampleBlock(data,start,Math.min(start+step,pixels),start/step);
+        p = block.p;
+        area = block.area;
       }
-      groups.forEach((g,i)=>{if(g.w)centers[i]=g.sum.map(v=>v/g.w);});
+      if (!area) continue;
+      const i = 4*p;
+      const key = (data[i]<<16) | (data[i+1]<<8) | data[i+2];
+      let sample = colors.get(key);
+      if (!sample) {
+        sample = pixelSwatch(data[i],data[i+1],data[i+2]);
+        colors.set(key,sample);
+        bins[sample.bin].samples.push(sample);
+      }
+      const tileY = useTiles ? Math.floor(tilesPerSide*Math.floor(p/width)/height) : 0;
+      const tileX = useTiles ? Math.floor(tilesPerSide*(p%width)/width) : 0;
+      const tile = tileY*tilesPerSide + tileX;
+      const bin = bins[sample.bin];
+      sample.area += area;
+      bin.area += area;
+      bin.evidence += area * (.50 + .50*clamp((sample.chroma-.012)/.13));
+      bin.tiles[tile] += area;
+      tiles[tile] += area;
+      totalArea += area;
     }
-    const populated = centers.map((lab,i)=>({lab,area:groups[i].area})).filter(g=>g.area>0);
-    // A centroid can turn gray when it averages opposite hues in a photograph.
-    // Only promote coloured alternatives that cover a visible area of the artwork.
-    const colouredClusters = populated.filter(g => Math.hypot(g.lab[1],g.lab[2]) >= .015 && g.area >= totalArea * .02);
-    const ordered = (hasColour && colouredClusters.length ? colouredClusters : populated).sort((a,b)=>b.area-a.area);
-    const unique = [];
-    for (const cluster of ordered) {
-      const near = unique.find(other => dist(other.lab, cluster.lab) < .002);
-      if (near) near.area += cluster.area;
-      else unique.push(cluster);
+    if (!totalArea) throw new Error('불투명한 이미지 픽셀이 없습니다. 다른 커버를 선택해 주세요.');
+
+    const candidates = [];
+    function addFamily(members, neutral=false) {
+      const samples = members.flatMap(bin=>bin.samples);
+      if (!samples.length) return;
+      const area = members.reduce((sum,bin)=>sum+bin.area,0);
+      const coverage = area/totalArea;
+      // A motif repeated across the cover counts a little more than a corner
+      // logo of the same area. Transparent padding never adds any votes.
+      let spread = 0;
+      for (let t=0; t<tileCount; t++) {
+        const local = members.reduce((sum,bin)=>sum+bin.tiles[t],0);
+        spread += Math.min(local,tiles[t]*.12);
+      }
+      spread /= totalArea*.12;
+      const evidence = members.reduce((sum,bin)=>sum+bin.evidence,0) / totalArea;
+      const score = neutral ? coverage*.10 : evidence*(.82+.32*spread);
+      candidates.push({...familyColor(samples,area,neutral), coverage, score});
     }
-    unique.sort((a,b) => b.area - a.area);
-    const result = unique.map(group => ({...fromLab(group.lab), coverage: group.area / totalArea}));
-    while(result.length<count) result.push({...result[result.length % unique.length], coverage: 0});
-    return result.slice(0,count);
+    addFamily([bins[hueBins]],true);
+
+    // Smooth around the hue circle before choosing each family, so reds on
+    // either side of 0° and differently lit areas can vote for one ink.
+    const remaining = bins.slice(0,hueBins);
+    const at = (center,offset) => (center+offset+hueBins)%hueBins;
+    while (remaining.some(bin=>bin && bin.area)) {
+      let peak = 0, peakMass = -1;
+      for (let center=0; center<hueBins; center++) {
+        let mass = 0;
+        for (let offset=-3; offset<=3; offset++) {
+          const bin = remaining[at(center,offset)];
+          if (bin) mass += bin.evidence*(4-Math.abs(offset));
+        }
+        if (mass > peakMass) { peak = center; peakMass = mass; }
+      }
+      const members = [];
+      for (let offset=-3; offset<=3; offset++) {
+        const i = at(peak,offset);
+        if (remaining[i] && remaining[i].area) members.push(remaining[i]);
+        remaining[i] = null;
+      }
+      addFamily(members);
+    }
+    candidates.sort((a,b)=>b.score-a.score || b.coverage-a.coverage);
+    const result = candidates.slice(0,count);
+    while (result.length<count) result.push({...candidates[result.length % candidates.length], coverage:0, score:0});
+    return result;
   }
   return {clamp,rgb,toLab,fromLab,toLch,fromLch,haloPigment,hex,parseHex,extractPalette};
 })();

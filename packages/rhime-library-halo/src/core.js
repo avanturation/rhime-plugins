@@ -12,21 +12,38 @@ var LibraryHalo = (function () {
       // Older callers can supply a ranked palette without area measurements.
       const area = finite(color.coverage, 1 / (index + 1));
       const saturation = clamp(C.toLch(color).c / .14);
-      const score = area * (.40 + .60 * saturation);
+      const score = finite(color.score, area * (.40 + .60 * saturation));
       if (score > bestScore) { best = color; bestScore = score; }
     });
     return C.rgb(best);
   }
   function aggregate(albums, limit=8) {
-    const seen=new Set(),groups=[];
+    const seen=new Set(),swatches=[],groups=[];
     for(const album of albums) {
       if(album.included===false)continue;
       if(seen.has(album.id))continue;
       seen.add(album.id);
       const color=C.rgb(album.color),lab=C.toLab(color);
-      let near=groups.find(g=>distance(g.lab,lab)<.065);
-      if(near){near.weight++;near.albumIds.push(album.id);}
-      else groups.push({color,lab,weight:1,albumIds:[album.id]});
+      swatches.push({id:album.id,color,lab});
+    }
+    // Group by the colour the search bar will show: similar muted source
+    // colours can become visibly different after balancing. Keep an average
+    // in source space so the final pigment is dark/light balanced only once.
+    swatches.sort((a,b)=>a.lab[0]-b.lab[0] || a.lab[1]-b.lab[1] || a.lab[2]-b.lab[2] ||
+      (a.id<b.id ? -1 : a.id>b.id ? 1 : 0));
+    for (const {id,color,lab} of swatches) {
+      const pigmentLab=C.toLab(C.haloPigment(color));
+      let nearest=null, best=.065;
+      for (const group of groups) {
+        const d=distance(group.pigmentLab,pigmentLab);
+        if (d<best) { nearest=group; best=d; }
+      }
+      if (!nearest) { groups.push({color,lab,pigmentLab,weight:1,albumIds:[id]}); continue; }
+      nearest.weight++;
+      nearest.albumIds.push(id);
+      nearest.lab=nearest.lab.map((v,i)=>v+(lab[i]-v)/nearest.weight);
+      nearest.color=C.fromLab(nearest.lab);
+      nearest.pigmentLab=C.toLab(C.haloPigment(nearest.color));
     }
     if(!groups.length)return [];
     const ranked=groups.sort((a,b)=>b.weight-a.weight),chosen=[ranked[0]];
@@ -34,7 +51,7 @@ var LibraryHalo = (function () {
       let next=null,score=-1;
       for(const g of ranked) {
         if(chosen.includes(g))continue;
-        const value=Math.min(...chosen.map(v=>distance(g.lab,v.lab)))*Math.sqrt(g.weight);
+        const value=Math.min(...chosen.map(v=>distance(g.pigmentLab,v.pigmentLab)))*Math.sqrt(g.weight);
         if(value>score){next=g;score=value;}
       }
       chosen.push(next);
@@ -42,7 +59,7 @@ var LibraryHalo = (function () {
     const result=chosen.map(g=>({color:{...g.color},weight:0,albumIds:[]}));
     for(const group of ranked) {
       let k=0,best=Infinity;
-      chosen.forEach((g,i)=>{const d=distance(g.lab,group.lab);if(d<best){best=d;k=i;}});
+      chosen.forEach((g,i)=>{const d=distance(g.pigmentLab,group.pigmentLab);if(d<best){best=d;k=i;}});
       result[k].weight+=group.weight;result[k].albumIds.push(...group.albumIds);
     }
     return balancePalette(result.sort((a,b)=>C.toLch(a.color).h-C.toLch(b.color).h));
