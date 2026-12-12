@@ -136,16 +136,67 @@ var LibraryHalo = (function () {
     }
     return {width,height,data};
   }
-  function outline(frame,raster) {
-    // Read the actual captured colour field, including both moving strips and
-    // their overlap. A separate palette gradient would drift out of alignment.
-    const r=raster||render(frame),y=r.height-1;
-    const gradientStops=Array.from({length:33},(_,i)=>{
-      const position=i/32,x=Math.round(position*(r.width-1)),k=(y*r.width+x)*4;
-      return {position,color:{r:r.data[k]/255,g:r.data[k+1]/255,b:r.data[k+2]/255,
-        a:Math.min(1,r.data[k+3]/255*2.2)}};
+  function outline(frame, raster = render(frame)) {
+    const {width, height, strength, softness, seed} = frame.settings;
+    const row = raster.data.subarray((raster.height - 1) * raster.width * 4);
+    const pixelAt = x => Math.round(clamp(x / width) * (raster.width - 1));
+    // Walk the lower edge by pigment coverage. A coloured ribbon holds the
+    // light longer than a neutral gap, and a monochrome library still moves.
+    const inset = Math.min(width * .42, 28 + width * .085);
+    const first = pixelAt(inset), last = pixelAt(width - inset);
+    const weights = new Float32Array(last - first + 1);
+    let mass = 0;
+    for (let x = first; x <= last; x++) {
+      const i = 4*x, r = row[i], g = row[i+1], b = row[i+2];
+      const chroma = (Math.max(r,g,b) - Math.min(r,g,b)) / 108;
+      weights[x-first] = row[i+3] * (.16 + .84 * Math.min(1,chroma));
+      mass += weights[x-first];
+    }
+    const angle = frame.phase * (2 * Math.PI / 10) + seed * 2.39996 - Math.PI/2;
+    let remaining = mass * (.5 + .24 * Math.sin(angle));
+    let center = width / 2;
+    for (let x = first; mass > 0 && x <= last; x++) {
+      const weight = weights[x-first];
+      if (weight && remaining <= weight) {
+        center = (x - .5 + remaining / weight) * width / (raster.width - 1);
+        break;
+      }
+      remaining -= weight;
+    }
+    function pigmentAt(x) {
+      const i = 4 * pixelAt(x);
+      return row[i + 3] ? {r:row[i]/255, g:row[i+1]/255, b:row[i+2]/255} : frame.palette[0].color;
+    }
+    const span = Math.min(width * .32, 128);
+    const direction = Math.cos(angle);
+    // Transparent tips end on the straight part even at the maximum radius.
+    const left = Math.min(center - height/2, span * (.94 + .22 * direction));
+    const right = Math.min(width - height/2 - center, span * (.94 - .22 * direction));
+    const intensity = 1 - Math.pow(1 - strength/100, 1.6);
+    const stops = Array.from({length:21}, (_, i) => {
+      const t = (i - 10) / 10;
+      const x = center + t * (t < 0 ? left : right);
+      const falloff = Math.pow(1 - t*t, 3);
+      const {l,c,h} = C.toLch(pigmentAt(x));
+      // A reflection of the local hue at the crest, with the original tint
+      // at the shoulders. Hue and grayscale stay independent of the surface.
+      const light = C.fromLch({l:l + .31 * (1-l) * falloff, c:c * (1 + .20*falloff), h});
+      return {position:x / width, color:{...light, a:.94 * intensity * falloff}};
     });
-    return {type:'GRADIENT_LINEAR',gradientTransform:[[1,0,0],[0,1,0]],gradientStops,opacity:1};
+    const stroke = {type:'GRADIENT_LINEAR', gradientTransform:[[1,0,0],[0,1,0]], gradientStops:[
+      {position:0, color:{...stops[0].color}}, ...stops, {position:1, color:{...stops[stops.length-1].color}}
+    ]};
+
+    // A shallow, offset pool of reflected light gives the hairline depth.
+    // Figma maps the node's unit square into radial paint space (radius .5).
+    const cx = center - direction * Math.min(left, right) * .17, cy = height - .5;
+    const rx = Math.min(width * .39, span * 1.24), ry = 11 + 10 * softness/100;
+    const tint = pigmentAt(cx);
+    const bloom = {type:'GRADIENT_RADIAL', gradientTransform:[
+      [width/(2*rx), 0, .5-cx/(2*rx)], [0, height/(2*ry), .5-cy/(2*ry)]
+    ], gradientStops:[[0,1],[.18,.88],[.4,.53],[.65,.18],[.84,.038],[1,0]].map(([position, gain]) =>
+      ({position, color:{...tint, a:.49 * intensity * gain}}))};
+    return {stroke, bloom};
   }
   function fingerprint(data) {
     let hash=2166136261;

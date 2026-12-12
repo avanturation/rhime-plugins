@@ -67,20 +67,74 @@ test('invalid dimensions are bounded and transparent images fail cleanly',()=>{
   assert.throws(()=>C.extractPalette(new Uint8ClampedArray(40)),/불투명/);
 });
 
-test('outline follows the captured bottom colours and coverage, without a white mix',()=>{
-  const f=H.snapshot({},H.aggregate(albums),2),r=H.render(f),g=H.outline(f,r);
-  assert.equal(g.type,'GRADIENT_LINEAR');assert.equal(g.gradientStops.length,33);
-  g.gradientStops.forEach(stop=>{
-    const x=Math.round(stop.position*(r.width-1)),k=((r.height-1)*r.width+x)*4;
-    assert.equal(stop.color.r,r.data[k]/255);assert.equal(stop.color.g,r.data[k+1]/255);assert.equal(stop.color.b,r.data[k+2]/255);
-    assert.equal(stop.color.a,Math.min(1,r.data[k+3]/255*2.2));
-  });
-  assert.deepEqual(H.outline(f),g);
+test('one hairline highlight tapers to transparent and reflects the local hue at every stop', () => {
+  const frame = H.snapshot({}, H.aggregate(albums), 2);
+  const raster = H.render(frame), beam = H.outline(frame, raster);
+  const stops = beam.stroke.gradientStops;
+  assert.deepEqual(H.outline(frame), beam);
+  assert.equal(beam.stroke.type, 'GRADIENT_LINEAR');
+  const peak = stops.reduce((best,s) => s.color.a > best.color.a ? s : best);
+  assert.ok(peak.color.a > .65 && peak.color.a < .9);
+  assert.equal(stops[0].color.a, 0); assert.equal(stops.at(-1).color.a, 0);
+  for (let i = 1; i < stops.length; i++) {
+    const a = stops[i-1], b = stops[i];
+    assert.ok(a.position < b.position);
+    assert.ok(b.position <= peak.position ? b.color.a >= a.color.a : b.color.a <= a.color.a);
+  }
+  for (const {position,color} of stops.filter(s => s.color.a > .01)) {
+    const x = Math.round(position * (raster.width-1)), k = 4*((raster.height-1)*raster.width+x);
+    const original = C.toLch({r:raster.data[k]/255,g:raster.data[k+1]/255,b:raster.data[k+2]/255});
+    const reflected = C.toLch(color);
+    if (original.c > .005) assert.ok(Math.abs((reflected.h-original.h+540)%360-180) < 1);
+    assert.ok(reflected.l >= original.l-.00001);
+    if (color === peak.color) assert.ok(reflected.l-original.l > .07);
+  }
 });
-test('outline is independent of preview theme and vanishes with colour strength zero',()=>{
-  const p=H.aggregate(albums);
-  assert.deepEqual(H.outline(H.snapshot({theme:'light'},p,2)),H.outline(H.snapshot({theme:'dark'},p,2)));
-  assert.ok(H.outline(H.snapshot({strength:0},p)).gradientStops.every(s=>s.color.a===0));
+
+test('native bloom fades vertically from the same lower-edge highlight and leaves the text area clear', () => {
+  const p = H.aggregate(albums);
+  for (const width of [96,260,953,1440]) {
+    const frame = H.snapshot({width},p,1.3);
+    const raster = H.render(frame), {stroke,bloom} = H.outline(frame,raster);
+    const peak = stroke.gradientStops.reduce((a,b) => a.color.a > b.color.a ? a : b);
+    const [[sx,,tx],[,sy,ty]] = bloom.gradientTransform;
+    const x = (.5-tx)/sx, y = (.5-ty)/sy;
+    assert.ok(Math.abs(x-peak.position) * width < 22);
+    const k = 4*((raster.height-1)*raster.width+Math.round(x*(raster.width-1)));
+    const tint=bloom.gradientStops[0].color;
+    assert.deepEqual([tint.r,tint.g,tint.b], [...raster.data.slice(k,k+3)].map(v=>v/255));
+    assert.ok(Math.abs(y*56-55.5) < 1e-8);
+    assert.equal(bloom.type,'GRADIENT_RADIAL');
+    assert.ok(Math.abs(sy*.5+ty-.5) > .5);
+    const stops = bloom.gradientStops;
+    assert.ok(stops[0].color.a > .2 && stops[0].color.a < peak.color.a);
+    assert.ok(stops.every((s,i) => !i || s.color.a < stops[i-1].color.a));
+    assert.equal(stops.at(-1).color.a,0);
+    assert.ok(stroke.gradientStops.filter(s=>s.color.a>0).every(s=>s.position*width>28 && s.position*width<width-28));
+  }
+});
+
+test('beam tracks pigment movement, is theme independent and vanishes at zero strength', () => {
+  const p = H.aggregate(albums);
+  const make = (phase, settings={}) => H.outline(H.snapshot(settings,p,phase));
+  assert.deepEqual(make(2,{theme:'light'}),make(2,{theme:'dark'}));
+  for (const paint of Object.values(make(2,{strength:0}))) assert.ok(paint.gradientStops.every(s=>s.color.a===0));
+  const crest = beam => beam.stroke.gradientStops.reduce((a,b)=>a.color.a>b.color.a?a:b).position;
+  const positions = Array.from({length:10},(_,second)=>crest(make(second)));
+  assert.ok(Math.max(...positions)-Math.min(...positions) > .25);
+  const frame = H.snapshot({},p,0);
+  const strip = (center) => {
+    const width=260, data=new Uint8ClampedArray(4*width);
+    for (let x=0; x<width; x++) data.set([126,126,126,Math.round(225*Math.exp(-(((x-center)/28)**2)))],4*x);
+    return H.outline(frame,{width,height:1,data});
+  };
+  assert.ok(crest(strip(176))-crest(strip(84)) > .3);
+  for (const paint of Object.values(strip(100))) {
+    for (const {color} of paint.gradientStops.filter(s=>s.color.a>.05)) {
+      const channels = [color.r,color.g,color.b].map(v=>Math.round(v*255));
+      assert.equal(channels[0],channels[1]);assert.equal(channels[1],channels[2]);
+    }
+  }
 });
 
 function coverPixels(swatches) {

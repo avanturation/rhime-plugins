@@ -47,16 +47,19 @@
     try {
       const s=H.normalize(m.settings),bytes=outlineOnly?null:rasterBytes(m.bytes,s);
       if(!Array.isArray(m.palette)||!m.palette.length||m.palette.length>8)throw new Error('커버 팔레트가 필요합니다.');
-      const captured=H.snapshot(s,m.palette,m.phase),stroke=H.outline(captured);
-      const meta={version:'1.3.0',settings:s,phase:captured.phase,
+      const captured=H.snapshot(s,m.palette,m.phase),beam=H.outline(captured);
+      const meta={version:'1.4.0',settings:s,phase:captured.phase,
         palette:m.palette.map(g=>({hex:LibraryColor.hex(LibraryColor.rgb(g.color)),weight:g.weight,albumIds:g.albumIds})),
         albums:(Array.isArray(m.albums)?m.albums:[]).slice(0,H.MAX_ALBUMS).map(a=>({name:String(a.name||'').slice(0,200),color:LibraryColor.hex(LibraryColor.rgb(a.color))})),
         renderer:'transparent-halo-ribbons',scale:3,animatedInFigma:false,surfaceIncluded:false,borderIncluded:true,roundingIncluded:false,
-        outlineOnly,outlineEditable:true,outlinePaint:stroke};
+        outlineOnly,outlineEditable:true,outlinePaint:beam.stroke,outlineBloom:beam.bloom,outlineEdge:'bottom'};
       const hash=outlineOnly?null:figma.createImage(bytes).hash;
       frame=outlineOnly?figma.createRectangle():figma.createFrame();
       frame.name=outlineOnly?'Rhime / Library Halo · Outline':'Rhime / Library Halo · Color + Outline';
-      frame.resize(s.width,s.height);frame.fills=[];frame.strokes=[stroke];frame.strokeWeight=1;frame.strokeAlign='INSIDE';frame.cornerRadius=0;
+      frame.resize(s.width,s.height);
+      frame.fills=[beam.bloom];frame.strokes=[beam.stroke];frame.strokeAlign='INSIDE';
+      frame.strokeTopWeight=0;frame.strokeLeftWeight=0;frame.strokeRightWeight=0;frame.strokeBottomWeight=1;
+      frame.cornerRadius=0;
       if(!outlineOnly){
         frame.clipsContent=true;
         const background=figma.createRectangle();frame.appendChild(background);

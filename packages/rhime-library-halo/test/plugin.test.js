@@ -15,14 +15,16 @@ test('background inserts captured bytes unchanged, as one image with no extra op
   const a=setup(),m=payload();await a.send(m);assert.equal(a.nodes.length,2);assert.equal(a.nodes[0].width,260);assert.equal(a.nodes[0].height,56);
   assert.equal(a.images[0],m.bytes);assert.equal(a.nodes[1].fills[0].opacity,undefined);assert.equal(a.nodes[1].effects,undefined);assert.equal(a.nodes[0].meta.phase,3);
 });
-test('output has a native gradient stroke, with no surface, rounding or text',async()=>{
+test('combined output uses native bottom stroke and reflected light on the editable frame',async()=>{
   const a=setup({loadFontAsync:async()=>{throw new Error('No font needed');}}),m=payload();
   m.settings={width:260,height:48,radius:24,rim:1,output:'search',theme:'dark'};
   await a.send(m);assert.equal(a.nodes.length,2);
   const f=a.nodes[0];assert.equal(f.height,56);assert.equal(f.cornerRadius,0);
-  assert.deepEqual([...f.fills],[]);assert.equal(f.strokes.length,1);
-  assert.equal(f.strokes[0].type,'GRADIENT_LINEAR');assert.equal(f.strokeWeight,1);assert.equal(f.strokeAlign,'INSIDE');
-  assert.deepEqual(f.strokes[0],H.outline(H.snapshot(m.settings,m.palette,m.phase)));assert.equal(f.clipsContent,true);
+  const beam=H.outline(H.snapshot(m.settings,m.palette,m.phase));
+  assert.deepEqual([...f.fills],[beam.bloom]);assert.deepEqual([...f.strokes],[beam.stroke]);
+  assert.deepEqual([f.strokeTopWeight,f.strokeRightWeight,f.strokeBottomWeight,f.strokeLeftWeight],[0,0,1,0]);
+  assert.equal(f.strokeAlign,'INSIDE');assert.equal(f.clipsContent,true);
+  assert.equal(f.meta.outlineEdge,'bottom');
   for(const key of ['surfaceIncluded','roundingIncluded'])assert.equal(f.meta[key],false);
   assert.equal(f.meta.borderIncluded,true);assert.equal(f.meta.outlineEditable,true);
 });
@@ -43,8 +45,11 @@ test('multiple cover imports continue after a corrupt image and complete',async(
 test('outline-only is one editable native rectangle without any image creation',async()=>{
   const a=setup({createImage(){throw new Error('Outline must not rasterize');}}),m=payload();m.type='create-outline';delete m.bytes;
   await a.send(m);assert.equal(a.messages.at(-1).type,'created');assert.equal(a.nodes.length,1);
-  const n=a.nodes[0];assert.equal(n.width,260);assert.equal(n.height,56);assert.deepEqual([...n.fills],[]);
-  assert.equal(n.strokes[0].type,'GRADIENT_LINEAR');assert.equal(n.meta.outlineOnly,true);assert.equal(n.meta.phase,3);
+  const n=a.nodes[0];assert.equal(n.width,260);assert.equal(n.height,56);assert.equal(n.fills[0].type,'GRADIENT_RADIAL');
+  const beam=H.outline(H.snapshot(m.settings,m.palette,m.phase));
+  assert.deepEqual([...n.strokes],[beam.stroke]);assert.deepEqual([...n.fills],[beam.bloom]);
+  assert.equal(n.strokeBottomWeight,1);assert.equal(n.strokeTopWeight,0);assert.equal(n.cornerRadius,0);
+  assert.equal(n.meta.outlineOnly,true);assert.equal(n.meta.phase,3);
 });
 test('native outline uses captured phase, rather than an unrelated static palette order',async()=>{
   const a=setup(),m=payload();await a.send(m);const captured=JSON.stringify(a.nodes[0].strokes);

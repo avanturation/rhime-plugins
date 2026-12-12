@@ -85,18 +85,21 @@
     for(const id of ['strength','softness'])$(id).nextElementSibling.textContent=settings[id]+'%';
     layout();paint();
   }
-  function showOutline(paint) {
-    const gradient=$('haloOutlineGradient'),svg=$('outlinePreview');
-    svg.style.display=paint?'block':'none';
-    if(!paint){gradient.replaceChildren();$('outlineSwatch').style.background='';return;}
-    while(gradient.children.length<paint.gradientStops.length)gradient.appendChild(document.createElementNS('http://www.w3.org/2000/svg','stop'));
-    const css=[];
-    paint.gradientStops.forEach((stop,i)=>{
-      const c=stop.color,rgb=[c.r,c.g,c.b].map(v=>Math.round(v*255)),node=gradient.children[i];
-      node.setAttribute('offset',stop.position);node.setAttribute('stop-color',`rgb(${rgb.join(',')})`);node.setAttribute('stop-opacity',c.a);
-      css.push(`rgba(${rgb.join(',')},${c.a}) ${stop.position*100}%`);
-    });
-    $('outlineSwatch').style.background=`linear-gradient(90deg,${css.join(',')})`;
+  function showOutline(beam) {
+    const line = $('beamLineGradient'), bloom = $('beamBloomGradient');
+    if (!beam) { line.replaceChildren(); bloom.replaceChildren(); return; }
+    for (const [gradient, paint] of [[line, beam.stroke], [bloom, beam.bloom]]) {
+      paint.gradientStops.forEach(({position, color}, i) => {
+        const stop = gradient.children[i] || gradient.appendChild(document.createElementNS('http://www.w3.org/2000/svg','stop'));
+        const rgb = [color.r,color.g,color.b].map(v => Math.round(v * 255));
+        stop.setAttribute('offset',position);
+        stop.setAttribute('stop-color',`rgb(${rgb.join(',')})`);
+        stop.setAttribute('stop-opacity',color.a);
+      });
+    }
+    // Figma's node-to-paint matrix is the inverse of SVG's gradientTransform.
+    const [[sx,,tx],[,sy,ty]] = beam.bloom.gradientTransform;
+    bloom.setAttribute('gradientTransform',`matrix(${1/sx} 0 0 ${1/sy} ${-tx/sx} ${-ty/sy})`);
   }
   function layout() {
     const dark=settings.theme==='dark';$('stage').classList.toggle('dark',dark);$('magnified').classList.toggle('dark',dark);
@@ -106,8 +109,14 @@
     const detailScale=Math.min(1.5,Math.max(100,$('magnified').clientWidth-36)/settings.width,110/settings.height);
     $('detailField').style.width=settings.width+'px';$('detailField').style.height=settings.height+'px';$('detailField').style.transform=`scale(${detailScale})`;
     $('detailField').style.margin=`${settings.height*(detailScale-1)/2}px ${settings.width*(detailScale-1)/2}px`;
-    $('outlinePreview').setAttribute('viewBox',`0 0 ${settings.width} ${settings.height}`);
-    $('outlineRect').setAttribute('width',settings.width-1);$('outlineRect').setAttribute('height',settings.height-1);$('outlineRect').setAttribute('rx',27.5);
+    for (const id of ['outlineBloomPreview','outlinePreview','outlineSwatch']) {
+      $(id).setAttribute('viewBox',`0 0 ${settings.width} ${settings.height}`);
+    }
+    $('outlineSwatch').classList.toggle('dark',dark);
+    $('beamFillRect').setAttribute('width',settings.width);
+    $('beamFillRect').setAttribute('height',settings.height);
+    $('beamLineGradient').setAttribute('x2',settings.width);
+    $('beamStrokePath').setAttribute('d',`M 0 ${settings.height-.5} H ${settings.width}`);
     $('sizeNote').textContent=settings.width+' × '+settings.height;
     $('motionStatus').textContent=$('motion').checked?'천천히 흐르는 중':'멈춘 색';
   }
