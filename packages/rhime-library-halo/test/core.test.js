@@ -7,10 +7,14 @@ test('each unique included album has one vote; duplicate and excluded covers do 
   assert.equal(result.reduce((n,g)=>n+g.weight,0),4);
   assert.equal(new Set(result.flatMap(g=>g.albumIds)).size,4);
 });
-test('related hues group while distinct hues remain separated without averaging into muddy colours',()=>{
+test('related covers group before balancing, while distinct colours keep their hue',()=>{
   const result=H.aggregate([...albums,{id:'near',color:color('#D96046')}]);
   assert.equal(result.length,4);assert.equal(result.find(g=>g.albumIds.includes('near')).weight,2);
-  for(const g of result)assert.ok(albums.some(a=>C.hex(a.color)===C.hex(g.color)));
+  for(const group of result){
+    const original=albums.find(a=>a.id===group.albumIds[0]);
+    const from=C.toLch(original.color), to=C.toLch(group.color);
+    assert.ok(Math.abs((to.h-from.h+540)%360-180)<1);
+  }
 });
 test('large libraries reduce to eight source colours while retaining every album contribution',()=>{
   const many=Array.from({length:100},(_,i)=>({id:String(i),color:C.fromLch({l:.3+(i%4)*.15,c:.14,h:i*137.5})}));
@@ -77,4 +81,63 @@ test('outline is independent of preview theme and vanishes with colour strength 
   const p=H.aggregate(albums);
   assert.deepEqual(H.outline(H.snapshot({theme:'light'},p,2)),H.outline(H.snapshot({theme:'dark'},p,2)));
   assert.ok(H.outline(H.snapshot({strength:0},p)).gradientStops.every(s=>s.color.a===0));
+});
+
+function coverPixels(swatches) {
+  const pixels = [];
+  for (const [hex, count] of swatches) {
+    const rgb = Object.values(color(hex)).map(channel => Math.round(255 * channel));
+    for (let i=0; i<count; i++) pixels.push(...rgb, 255);
+  }
+  return Uint8ClampedArray.from(pixels);
+}
+
+test('cover area beats a tiny saturated logo while a substantial colour on white still wins', () => {
+  const covers = [
+    {swatches: [['#647E8C',94], ['#FF0066',6]], expected: '#647E8C'},
+    {swatches: [['#535D64',84], ['#67FF31',16]], expected: '#535D64'},
+    {swatches: [['#A6A6A6',98], ['#FF0066',2]], expected: '#A6A6A6'},
+    {swatches: [['#FFFFFF',65], ['#111111',10], ['#AB5E85',25]], expected: '#AB5E85'}
+  ];
+  for (const {swatches, expected} of covers) {
+    const rep = H.representative(C.extractPalette(coverPixels(swatches)));
+    assert.equal(C.hex(rep), expected);
+  }
+});
+
+test('the same transparent pixels carry a muted cover hue over light and dark', () => {
+  for (const hex of ['#647E8C','#635346','#746577','#62805F']) {
+    const original = H.representative(C.extractPalette(coverPixels([[hex,90],['#EEEEEE',10]])));
+    const palette = H.aggregate([{id:'cover', color:original}]);
+    const pigment = C.toLch(palette[0].color);
+    assert.ok(pigment.c > C.toLch(original).c * 1.6);
+    const raster = H.render(H.snapshot({},palette),1);
+    const k = 4 * ((raster.height-1)*raster.width + raster.width/2);
+    const opacity = raster.data[k+3]/255;
+    const distances = [242,13].map(gray => {
+      const channel = i => (raster.data[k+i]*opacity + gray*(1-opacity)) / 255;
+      const rgb = {r:channel(0),g:channel(1),b:channel(2)};
+      assert.ok(C.toLch(rgb).c > .018, 'pigment should read as coloured on both surfaces');
+      const base = C.toLab({r:gray/255,g:gray/255,b:gray/255});
+      return Math.hypot(...C.toLab(rgb).map((value,i)=>value-base[i]));
+    });
+    const ratio = distances[1]/distances[0];
+    assert.ok(ratio > .8 && ratio < 1.45, 'dark and light should have similar perceived emphasis');
+  }
+});
+
+test('v1 saved colours are balanced once; v2 swatches and manual edits render verbatim', () => {
+  const raw = color('#647E8C'), album = {id:'one',name:'Cover',color:raw};
+  const file = {format:'rhime-library-halo',version:1,settings:{theme:'dark'},albums:[album],
+    palette:[{color:raw,weight:1,albumIds:['one']}]};
+  const migrated = H.readPalette(file);
+  assert.deepEqual(migrated.palette,H.aggregate([album]));
+  assert.deepEqual(migrated.albums[0].color,raw);
+  assert.notEqual(C.hex(migrated.palette[0].color),C.hex(raw));
+  const saved = {...file,version:2,palette:migrated.palette};
+  assert.deepEqual(H.readPalette(saved).palette,migrated.palette);
+  saved.palette[0].color = color('#382742');
+  const raster=H.render(H.snapshot({},H.readPalette(saved).palette),1);
+  const k=4*((raster.height-1)*raster.width + raster.width/2);
+  assert.deepEqual([...raster.data.slice(k,k+3)],[0x38,0x27,0x42]);
 });

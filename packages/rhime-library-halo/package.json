@@ -1,6 +1,6 @@
 {
   "name": "rhime-library-halo",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "private": true,
   "description": "Multiple album covers to a Rhime search-bar Halo background",
   "scripts": {

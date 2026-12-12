@@ -7,12 +7,15 @@ var LibraryHalo = (function () {
   const distance = (a,b) => Math.hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2]);
   function representative(palette) {
     if(!Array.isArray(palette)||!palette.length)throw new Error('커버의 색상을 추출하지 못했습니다.');
-    // One vote per album. Prefer a prominent chromatic cluster to typography;
-    // never average unrelated hues or invent colour for monochrome artwork.
-    return {...palette.reduce((best,c,i) => {
-      const lch=C.toLch(c),score=lch.c/(1+i*.55)+.012/(1+i);
-      return score>best.score?{color:C.rgb(c),score}:best;
-    },{color:C.rgb(palette[0]),score:-1}).color};
+    let best = palette[0], bestScore = -1;
+    palette.forEach((color, index) => {
+      // Older callers can supply a ranked palette without area measurements.
+      const area = finite(color.coverage, 1 / (index + 1));
+      const saturation = clamp(C.toLch(color).c / .14);
+      const score = area * (.40 + .60 * saturation);
+      if (score > bestScore) { best = color; bestScore = score; }
+    });
+    return C.rgb(best);
   }
   function aggregate(albums, limit=8) {
     const seen=new Set(),groups=[];
@@ -42,7 +45,10 @@ var LibraryHalo = (function () {
       chosen.forEach((g,i)=>{const d=distance(g.lab,group.lab);if(d<best){best=d;k=i;}});
       result[k].weight+=group.weight;result[k].albumIds.push(...group.albumIds);
     }
-    return result.sort((a,b)=>C.toLch(a.color).h-C.toLch(b.color).h);
+    return balancePalette(result.sort((a,b)=>C.toLch(a.color).h-C.toLch(b.color).h));
+  }
+  function balancePalette(groups) {
+    return groups.map(group => ({...group, color: C.haloPigment(group.color)}));
   }
   function normalize(value={}) {
     return {width:Math.round(clamp(finite(value.width,260),96,1440)),height:56,
@@ -53,6 +59,23 @@ var LibraryHalo = (function () {
   function snapshot(settings,palette,phase=0) {
     if(!palette.length)throw new Error('앨범 커버를 먼저 불러와 주세요.');
     return {settings:normalize(settings),palette:palette.map(g=>({color:C.rgb(g.color),weight:Math.max(1,finite(g.weight,1)),albumIds:[...(g.albumIds||[])]})),phase:finite(phase,0)};
+  }
+  function readPalette(data) {
+    const validColor = c => c && ['r','g','b'].every(k => Number.isFinite(c[k]) && c[k]>=0 && c[k]<=1);
+    const validAlbum = a => a && typeof a.id==='string' && typeof a.name==='string' && validColor(a.color);
+    if (!data || data.format!=='rhime-library-halo' || ![1,2].includes(data.version) ||
+        !Array.isArray(data.albums) || !data.albums.length || data.albums.length>100 || !data.albums.every(validAlbum) ||
+        !Array.isArray(data.palette) || !data.palette.length || data.palette.length>8 ||
+        !data.palette.every(g => g && validColor(g.color) && (g.albumIds == null || Array.isArray(g.albumIds)))) {
+      throw new Error('Rhime Library Halo 팔레트 파일을 선택해 주세요.');
+    }
+    const frame = snapshot(data.settings, data.palette);
+    return {
+      settings: frame.settings,
+      albums: data.albums.map(a => ({id:a.id.slice(0,100), name:a.name.slice(0,200), color:C.rgb(a.color), included:a.included!==false})),
+      // v1 stored raw swatches. v2 stores final, editable pigments.
+      palette: data.version===1 ? balancePalette(frame.palette) : frame.palette
+    };
   }
   function borderTokens(palette) {
     const strongest=palette.reduce((best,g)=>{
@@ -77,11 +100,7 @@ var LibraryHalo = (function () {
     if(!frame.palette.length)throw new Error('팔레트가 비어 있습니다.');
     scale=clamp(Math.round(finite(scale,3)),1,3);
     const width=s.width*scale,height=56*scale,data=new Uint8ClampedArray(width*height*4);
-    // Keep pigment chromatic. Softness comes from alpha, never a white RGB mix.
-    const colors=frame.palette.map(g=>{
-      const v=C.toLch(g.color);
-      return C.fromLch({l:.70,c:Math.min(.24,v.c*1.35),h:v.h});
-    });
+    const colors=frame.palette.map(g=>g.color);
     const n=colors.length,phase=finite(frame.phase,0),seed=s.seed,blur=56*(.22+.22*s.softness/100);
     const travel=t=>.5-.5*Math.cos(t*Math.PI*2);
     const offset=seed*.79,orderA=colors.map((_,i)=>colors[(i+seed)%n]);
@@ -92,12 +111,16 @@ var LibraryHalo = (function () {
     ];
     const tables=strips.map(strip=>{
       const row=Array.from({length:width},(_,px)=>{
-        const x=(px+.5)/scale;let r=0,g=0,b=0,alpha=0;
+        const x=(px+.5)/scale;let r=0,g=0,b=0,alpha=0,colorWeight=0;
         strip.colors.forEach((c,i)=>{
           const left=strip.left+i*strip.length/n,right=strip.left+(i+1)*strip.length/n;
-          const w=coverage(x,left,right,blur);alpha+=w;r+=w*c.r;g+=w*c.g;b+=w*c.b;
+          const w=coverage(x,left,right,blur);
+          // Keep the wide, soft alpha falloff, but let the nearest swatch
+          // contribute more pigment so neighbouring hues stay recognizable.
+          const weight=w*w;
+          alpha+=w;colorWeight+=weight;r+=weight*c.r;g+=weight*c.g;b+=weight*c.b;
         });
-        return {r:r/(alpha||1),g:g/(alpha||1),b:b/(alpha||1),alpha};
+        return {r:r/(colorWeight||1),g:g/(colorWeight||1),b:b/(colorWeight||1),alpha};
       });
       const vertical=Float32Array.from({length:height},(_,py)=>coverage((py+.5)/scale,strip.top,strip.bottom,blur));
       return {row,vertical,opacity:strip.opacity*s.strength/100};
@@ -129,6 +152,6 @@ var LibraryHalo = (function () {
     for(let i=0;i<data.length;i++)hash=Math.imul(hash^data[i],16777619);
     return (hash>>>0).toString(16);
   }
-  return {MAX_ALBUMS:100,representative,aggregate,normalize,snapshot,borderTokens,render,outline,fingerprint};
+  return {MAX_ALBUMS:100,representative,aggregate,normalize,snapshot,readPalette,borderTokens,render,outline,fingerprint};
 })();
 if(typeof module!=='undefined'&&module.exports)module.exports=LibraryHalo;

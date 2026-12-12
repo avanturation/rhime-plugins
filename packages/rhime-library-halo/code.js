@@ -38,6 +38,33 @@ var LibraryColor = (function () {
     for(let i=0;i<24;i++){const mid=(low+high)/2;if(fits(convert(mid)))low=mid;else high=mid;}
     return rgb(convert(low));
   }
+
+  // Measure the pigment after normal sRGB alpha compositing, where the halo
+  // is usually about 30% opaque. One resulting RGB works on both surfaces.
+  const surfaces = [13/255, 242/255].map(gray => ({
+    gray, lab: toLab({r: gray, g: gray, b: gray})
+  }));
+  function contrastOnSurface(pigment, {gray, lab}) {
+    const over = channel => gray + .30 * (channel - gray);
+    const [l, a, b] = toLab({r: over(pigment.r), g: over(pigment.g), b: over(pigment.b)});
+    return Math.hypot(l - lab[0], a - lab[1], b - lab[2]);
+  }
+  function haloPigment(color) {
+    const {l, c, h} = toLch(color);
+    // Lift muted but chromatic artwork without turning gray JPEG noise into a hue.
+    const boost = .15 * (1 - Math.exp(-Math.max(0, c - .012) / .055));
+    const chroma = c < .01 ? 0 : Math.min(.28, c + boost);
+    // Retain some of the cover's original light/dark character.
+    const targetRatio = 1 + .35 * l;
+    let low = .48, high = .75;
+    for (let i = 0; i < 9; i++) {
+      const mid = (low + high) / 2;
+      const pigment = fromLch({l: mid, c: chroma, h});
+      if (contrastOnSurface(pigment, surfaces[0]) > targetRatio * contrastOnSurface(pigment, surfaces[1])) high = mid;
+      else low = mid;
+    }
+    return fromLch({l: (low + high) / 2, c: chroma, h});
+  }
   const dist = (a, b) => (a[0]-b[0])**2 + (a[1]-b[1])**2 + (a[2]-b[2])**2;
   const hex = (c) => '#' + [c.r,c.g,c.b].map(v => Math.round(clamp(v)*255).toString(16).padStart(2,'0')).join('').toUpperCase();
   function parseHex(v) {
@@ -51,15 +78,23 @@ var LibraryColor = (function () {
     for (let i = 0; i < data.length; i += 4*stride) {
       if (data[i+3] < 128) continue;
       const lab = toLab({r:data[i]/255, g:data[i+1]/255, b:data[i+2]/255});
-      pixels.push({lab, w:data[i+3]/255});
+      pixels.push({lab, area:data[i+3]/255});
     }
     if (!pixels.length) throw new Error('불투명한 이미지 픽셀이 없습니다. 다른 커버를 선택해 주세요.');
-    // Suppress white borders and black typography only if enough midtones remain.
-    const middle = pixels.filter(p => p.lab[0] > 0.12 && p.lab[0] < 0.94);
-    const samples = middle.length > pixels.length * 0.2 ? middle : pixels;
+    const area = samples => samples.reduce((total, p) => total + p.area, 0);
+    const totalArea = area(pixels);
+    const chromatic = [], neutral = [];
+    for (const p of pixels) {
+      if (Math.hypot(p.lab[1], p.lab[2]) >= .015) chromatic.push(p);
+      else neutral.push(p);
+    }
+    // Count actual cover area before discounting neutral borders and lettering.
+    // A tiny coloured sticker on grayscale artwork should not win by saturation.
+    const hasColour = area(chromatic) >= .08 * totalArea;
+    const samples = hasColour ? chromatic : neutral;
     const histogram = new Map();
     for (const p of samples) {
-      p.w *= 0.8 + Math.min(0.8, Math.hypot(p.lab[1],p.lab[2])*3);
+      p.w = p.area * (0.8 + Math.min(0.8, Math.hypot(p.lab[1],p.lab[2])*3));
       const key = p.lab.map(v => Math.round(v*18)).join(',');
       const bin = histogram.get(key) || {sum:[0,0,0], w:0};
       bin.w += p.w;
@@ -81,24 +116,33 @@ var LibraryColor = (function () {
     }
     let groups = [];
     for (let iter=0;iter<12;iter++) {
-      groups = centers.map(()=>({sum:[0,0,0],w:0}));
+      groups = centers.map(()=>({sum:[0,0,0],w:0,area:0}));
       for (const p of samples) {
         let k=0, d=Infinity;
         centers.forEach((c,j)=>{const next=dist(c,p.lab);if(next<d){d=next;k=j;}});
         groups[k].w += p.w;
+        groups[k].area += p.area;
         for(let j=0;j<3;j++) groups[k].sum[j] += p.lab[j]*p.w;
       }
       groups.forEach((g,i)=>{if(g.w)centers[i]=g.sum.map(v=>v/g.w);});
     }
-    const ordered = centers.map((lab,i)=>({lab,weight:groups[i].w})).sort((a,b)=>b.weight-a.weight);
+    const populated = centers.map((lab,i)=>({lab,area:groups[i].area})).filter(g=>g.area>0);
+    // A centroid can turn gray when it averages opposite hues in a photograph.
+    // Only promote coloured alternatives that cover a visible area of the artwork.
+    const colouredClusters = populated.filter(g => Math.hypot(g.lab[1],g.lab[2]) >= .015 && g.area >= totalArea * .02);
+    const ordered = (hasColour && colouredClusters.length ? colouredClusters : populated).sort((a,b)=>b.area-a.area);
     const unique = [];
-    for(const c of ordered) if(!unique.some(v=>dist(v.lab,c.lab)<0.002)) unique.push(c);
-    const result = unique.map(c=>fromLab(c.lab));
-    // A monochrome cover stays monochrome. Duplicate slots remain editable.
-    while(result.length<count) result.push({...result[result.length % unique.length]});
+    for (const cluster of ordered) {
+      const near = unique.find(other => dist(other.lab, cluster.lab) < .002);
+      if (near) near.area += cluster.area;
+      else unique.push(cluster);
+    }
+    unique.sort((a,b) => b.area - a.area);
+    const result = unique.map(group => ({...fromLab(group.lab), coverage: group.area / totalArea}));
+    while(result.length<count) result.push({...result[result.length % unique.length], coverage: 0});
     return result.slice(0,count);
   }
-  return {clamp,rgb,toLab,fromLab,toLch,fromLch,hex,parseHex,extractPalette};
+  return {clamp,rgb,toLab,fromLab,toLch,fromLch,haloPigment,hex,parseHex,extractPalette};
 })();
 if(typeof module!=="undefined"&&module.exports)module.exports=LibraryColor;
 
@@ -111,12 +155,15 @@ var LibraryHalo = (function () {
   const distance = (a,b) => Math.hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2]);
   function representative(palette) {
     if(!Array.isArray(palette)||!palette.length)throw new Error('커버의 색상을 추출하지 못했습니다.');
-    // One vote per album. Prefer a prominent chromatic cluster to typography;
-    // never average unrelated hues or invent colour for monochrome artwork.
-    return {...palette.reduce((best,c,i) => {
-      const lch=C.toLch(c),score=lch.c/(1+i*.55)+.012/(1+i);
-      return score>best.score?{color:C.rgb(c),score}:best;
-    },{color:C.rgb(palette[0]),score:-1}).color};
+    let best = palette[0], bestScore = -1;
+    palette.forEach((color, index) => {
+      // Older callers can supply a ranked palette without area measurements.
+      const area = finite(color.coverage, 1 / (index + 1));
+      const saturation = clamp(C.toLch(color).c / .14);
+      const score = area * (.40 + .60 * saturation);
+      if (score > bestScore) { best = color; bestScore = score; }
+    });
+    return C.rgb(best);
   }
   function aggregate(albums, limit=8) {
     const seen=new Set(),groups=[];
@@ -146,7 +193,10 @@ var LibraryHalo = (function () {
       chosen.forEach((g,i)=>{const d=distance(g.lab,group.lab);if(d<best){best=d;k=i;}});
       result[k].weight+=group.weight;result[k].albumIds.push(...group.albumIds);
     }
-    return result.sort((a,b)=>C.toLch(a.color).h-C.toLch(b.color).h);
+    return balancePalette(result.sort((a,b)=>C.toLch(a.color).h-C.toLch(b.color).h));
+  }
+  function balancePalette(groups) {
+    return groups.map(group => ({...group, color: C.haloPigment(group.color)}));
   }
   function normalize(value={}) {
     return {width:Math.round(clamp(finite(value.width,260),96,1440)),height:56,
@@ -157,6 +207,23 @@ var LibraryHalo = (function () {
   function snapshot(settings,palette,phase=0) {
     if(!palette.length)throw new Error('앨범 커버를 먼저 불러와 주세요.');
     return {settings:normalize(settings),palette:palette.map(g=>({color:C.rgb(g.color),weight:Math.max(1,finite(g.weight,1)),albumIds:[...(g.albumIds||[])]})),phase:finite(phase,0)};
+  }
+  function readPalette(data) {
+    const validColor = c => c && ['r','g','b'].every(k => Number.isFinite(c[k]) && c[k]>=0 && c[k]<=1);
+    const validAlbum = a => a && typeof a.id==='string' && typeof a.name==='string' && validColor(a.color);
+    if (!data || data.format!=='rhime-library-halo' || ![1,2].includes(data.version) ||
+        !Array.isArray(data.albums) || !data.albums.length || data.albums.length>100 || !data.albums.every(validAlbum) ||
+        !Array.isArray(data.palette) || !data.palette.length || data.palette.length>8 ||
+        !data.palette.every(g => g && validColor(g.color) && (g.albumIds == null || Array.isArray(g.albumIds)))) {
+      throw new Error('Rhime Library Halo 팔레트 파일을 선택해 주세요.');
+    }
+    const frame = snapshot(data.settings, data.palette);
+    return {
+      settings: frame.settings,
+      albums: data.albums.map(a => ({id:a.id.slice(0,100), name:a.name.slice(0,200), color:C.rgb(a.color), included:a.included!==false})),
+      // v1 stored raw swatches. v2 stores final, editable pigments.
+      palette: data.version===1 ? balancePalette(frame.palette) : frame.palette
+    };
   }
   function borderTokens(palette) {
     const strongest=palette.reduce((best,g)=>{
@@ -181,11 +248,7 @@ var LibraryHalo = (function () {
     if(!frame.palette.length)throw new Error('팔레트가 비어 있습니다.');
     scale=clamp(Math.round(finite(scale,3)),1,3);
     const width=s.width*scale,height=56*scale,data=new Uint8ClampedArray(width*height*4);
-    // Keep pigment chromatic. Softness comes from alpha, never a white RGB mix.
-    const colors=frame.palette.map(g=>{
-      const v=C.toLch(g.color);
-      return C.fromLch({l:.70,c:Math.min(.24,v.c*1.35),h:v.h});
-    });
+    const colors=frame.palette.map(g=>g.color);
     const n=colors.length,phase=finite(frame.phase,0),seed=s.seed,blur=56*(.22+.22*s.softness/100);
     const travel=t=>.5-.5*Math.cos(t*Math.PI*2);
     const offset=seed*.79,orderA=colors.map((_,i)=>colors[(i+seed)%n]);
@@ -196,12 +259,16 @@ var LibraryHalo = (function () {
     ];
     const tables=strips.map(strip=>{
       const row=Array.from({length:width},(_,px)=>{
-        const x=(px+.5)/scale;let r=0,g=0,b=0,alpha=0;
+        const x=(px+.5)/scale;let r=0,g=0,b=0,alpha=0,colorWeight=0;
         strip.colors.forEach((c,i)=>{
           const left=strip.left+i*strip.length/n,right=strip.left+(i+1)*strip.length/n;
-          const w=coverage(x,left,right,blur);alpha+=w;r+=w*c.r;g+=w*c.g;b+=w*c.b;
+          const w=coverage(x,left,right,blur);
+          // Keep the wide, soft alpha falloff, but let the nearest swatch
+          // contribute more pigment so neighbouring hues stay recognizable.
+          const weight=w*w;
+          alpha+=w;colorWeight+=weight;r+=weight*c.r;g+=weight*c.g;b+=weight*c.b;
         });
-        return {r:r/(alpha||1),g:g/(alpha||1),b:b/(alpha||1),alpha};
+        return {r:r/(colorWeight||1),g:g/(colorWeight||1),b:b/(colorWeight||1),alpha};
       });
       const vertical=Float32Array.from({length:height},(_,py)=>coverage((py+.5)/scale,strip.top,strip.bottom,blur));
       return {row,vertical,opacity:strip.opacity*s.strength/100};
@@ -233,7 +300,7 @@ var LibraryHalo = (function () {
     for(let i=0;i<data.length;i++)hash=Math.imul(hash^data[i],16777619);
     return (hash>>>0).toString(16);
   }
-  return {MAX_ALBUMS:100,representative,aggregate,normalize,snapshot,borderTokens,render,outline,fingerprint};
+  return {MAX_ALBUMS:100,representative,aggregate,normalize,snapshot,readPalette,borderTokens,render,outline,fingerprint};
 })();
 if(typeof module!=='undefined'&&module.exports)module.exports=LibraryHalo;
 
@@ -287,7 +354,7 @@ if(typeof module!=='undefined'&&module.exports)module.exports=LibraryHalo;
       const s=H.normalize(m.settings),bytes=outlineOnly?null:rasterBytes(m.bytes,s);
       if(!Array.isArray(m.palette)||!m.palette.length||m.palette.length>8)throw new Error('커버 팔레트가 필요합니다.');
       const captured=H.snapshot(s,m.palette,m.phase),stroke=H.outline(captured);
-      const meta={version:'1.2.0',settings:s,phase:captured.phase,
+      const meta={version:'1.3.0',settings:s,phase:captured.phase,
         palette:m.palette.map(g=>({hex:LibraryColor.hex(LibraryColor.rgb(g.color)),weight:g.weight,albumIds:g.albumIds})),
         albums:(Array.isArray(m.albums)?m.albums:[]).slice(0,H.MAX_ALBUMS).map(a=>({name:String(a.name||'').slice(0,200),color:LibraryColor.hex(LibraryColor.rgb(a.color))})),
         renderer:'transparent-halo-ribbons',scale:3,animatedInFigma:false,surfaceIncluded:false,borderIncluded:true,roundingIncluded:false,

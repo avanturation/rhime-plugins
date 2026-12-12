@@ -28,7 +28,7 @@
     });
     const included=albums.filter(a=>a.included!==false).length;
     $('libraryInfo').textContent=albums.length?`${albums.length}개 커버 · ${included}개 포함 · 동일한 커버는 한 번만 반영`:'최대 100개 · 앨범마다 대표색 하나 · 로컬에서 처리';
-    $('paletteInfo').textContent=palette.length?`${included}개 앨범 → ${palette.length}색 · 비슷한 색만 묶고 앨범마다 같은 비중으로 반영`:'비슷한 색을 묶고, 서로 다른 색은 최대 8개까지 유지합니다.';
+    $('paletteInfo').textContent=palette.length?`${included}개 앨범 → ${palette.length}색 · 두 배경에 쓸 색을 눌러 편집하세요.`:'비슷한 색을 묶고, 서로 다른 색은 최대 8개까지 유지합니다.';
     $('previewNote').textContent=palette.length?`${included}개 앨범의 색 · 56px / 투명 PNG 3×\nPNG는 색만 저장 · 피그마 생성은 같은 순간의 아웃라인도 포함`:'커버를 불러오면 라이브러리의 색이 여기에 번집니다.';
     $('previewNote').style.whiteSpace='pre-line';
   }
@@ -176,14 +176,11 @@
   $('motion').onchange=()=>{if(reduced.matches)$('motion').checked=false;layout();};
   reduced.addEventListener('change',()=>{if(reduced.matches){$('motion').checked=false;layout();}});
   $('create').onclick=safe(()=>exportPng(true));$('download').onclick=safe(()=>exportPng(false));$('createOutline').onclick=safe(exportOutline);
-  $('savePalette').onclick=()=>download(new Blob([JSON.stringify({format:'rhime-library-halo',version:1,settings,palette,outline:painted.outline,phase:painted.frame.phase,albums:albums.map(({id,name,color,included})=>({id,name,color,included}))},null,2)],{type:'application/json'}),'rhime-library-palette.json');
+  $('savePalette').onclick=()=>download(new Blob([JSON.stringify({format:'rhime-library-halo',version:2,settings,palette,outline:painted.outline,phase:painted.frame.phase,albums:albums.map(({id,name,color,included})=>({id,name,color,included}))},null,2)],{type:'application/json'}),'rhime-library-palette.json');
   $('loadPalette').onclick=()=>$('paletteFile').click();$('paletteFile').onchange=safe(async e=>{
     const file=e.target.files[0];e.target.value='';if(!file)return;if(file.size>1024*1024)throw new Error('1MB 이하의 팔레트 JSON이 필요합니다.');
-    const data=JSON.parse(await file.text());
-    const validColor=c=>c&&['r','g','b'].every(k=>typeof c[k]==='number'&&Number.isFinite(c[k])&&c[k]>=0&&c[k]<=1);
-    if(data.format!=='rhime-library-halo'||data.version!==1||!Array.isArray(data.albums)||!data.albums.length||data.albums.length>100||!data.albums.every(a=>typeof a.id==='string'&&typeof a.name==='string'&&validColor(a.color))||!Array.isArray(data.palette)||!data.palette.length||data.palette.length>8||!data.palette.every(g=>validColor(g.color)))throw new Error('Rhime Library Halo 팔레트 파일을 선택해 주세요.');
-    clear();albums=data.albums.map(a=>({id:a.id.slice(0,100),name:a.name.slice(0,200),color:C.rgb(a.color),included:a.included!==false}));
-    settings=H.normalize(data.settings);palette=H.snapshot(settings,data.palette).palette;phase=0;
+    const library=H.readPalette(JSON.parse(await file.text()));
+    clear();albums=library.albums;settings=library.settings;palette=library.palette;phase=0;
     ['width','height','strength','softness'].forEach(id=>{$(id).value=settings[id];});
     for(const key of ['theme'])document.querySelectorAll(`[data-${key}]`).forEach(b=>b.classList.toggle('active',b.dataset[key]===settings[key]));
     showCovers();showPalette();updateSettings();buttons();notify('라이브러리 색상을 불러왔습니다. 커버 사진은 JSON에 포함되지 않습니다.');
